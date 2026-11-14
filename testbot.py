@@ -45,8 +45,8 @@ if log_file:
 
 SERIAL_PORT = config.get("serial_port", "/dev/ttyACM0")
 CHANNELS = set(config.get("channels"))
-MAX_QUOTE_SIZE = int(config.get("max_quote_size", "20"))
-WINDOW_SECONDS = int(config.get("window_seconds", "6"))
+MAX_QUOTE_SIZE = int(config.get("max_quote_size", "18"))
+WINDOW_SECONDS = int(config.get("window_seconds", "10"))
 DISCORD_BOT_TOKEN = config.get("discord_bot_token")
 MC_CHAN_TO_DISCORD_CHAN_ID = config.get("mc_chan_to_discord_chan_id", {})
 ADD_CORESCOPE_LINK = config.get("add_corescope_link", False)
@@ -862,7 +862,7 @@ async def main():
         logging.info(f"event:\n{pformat(event)}")
         return event
 
-    @once_per_pkt_hash(ttl=WINDOW_SECONDS)
+    @once_per_pkt_hash(ttl=20)
     @filter_events(CHANNELS, trigger=contains_path_trigger)
     async def path_handler(event: EventType):
         logging.info(f"path event:\n{pformat(event)}")
