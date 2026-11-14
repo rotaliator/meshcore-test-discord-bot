@@ -308,20 +308,20 @@ async def with_region(region):
                 logging.error(f"MC reset scope error: {reset_res.payload}")
 
 
-async def send_mc_message(message, chan_name, region=None):
+async def send_mc_message(message, chan_name, region=None, split_at=" |;,+"):
     async with send_lock:
         async with with_region(region):
-            splitted_message = split_message(message)
-            for msg in splitted_message:
+            parts = split_message(message, split_at=split_at)
+            for msg in parts:
                 result = await mesh.commands.send_chan_msg(channels[chan_name], msg)
                 if result.type == EventType.ERROR:
                     logging.error(f"MC send error: {result.payload}")
                 await asyncio.sleep(1)
 
 
-async def send_response(response, chan_name, region=None):
+async def send_response(response, chan_name, region=None, split_at=" |;,+"):
     logging.info(f"Reply: {response}")
-    await send_mc_message(response, chan_name, region)
+    await send_mc_message(response, chan_name, region, split_at=split_at)
 
     # Send response to discord
     logging.info(f"send_response -> send_to_discord; {chan_name} {response}")
@@ -355,7 +355,7 @@ async def process_path_event(event):
         region = match_region(payload)
         response = prepare_path_response([event])
         if response:
-            await send_response(response, chan_name, region)
+            await send_response(response, chan_name, region, split_at="\n")
     except Exception as e:
         logging.error(f"Path handler error: {e}")
 
@@ -693,6 +693,9 @@ def format_batch_response(text, sender, path_hash_size, path_info):
 
 
 def split_message(message, max_length=115, split_at=" |;,+"):
+    if split_at == "\n":
+        return [line.strip() for line in message.split("\n") if line.strip()]
+
     if len(message) <= max_length:
         return [message]
 

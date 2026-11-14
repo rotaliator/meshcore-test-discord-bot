@@ -104,6 +104,15 @@ def test_split_message():
     ]
 
 
+def test_split_message_newline():
+    message = "@[rotaliator🚲]re: path test | hops: 3\nFA12: PL Testowy RPT\n8B33: RZ_SO8M_RPT"
+    assert sut.split_message(message, split_at="\n") == [
+        "@[rotaliator🚲]re: path test | hops: 3",
+        "FA12: PL Testowy RPT",
+        "8B33: RZ_SO8M_RPT",
+    ]
+
+
 test_path_events1 = [
         SimpleNamespace(
             payload={'path': '7a9b8d028b009c3d2d8c8cf2435dd7c7',
