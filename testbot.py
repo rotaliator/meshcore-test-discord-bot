@@ -693,9 +693,6 @@ def format_batch_response(text, sender, path_hash_size, path_info):
 
 
 def split_message(message, max_length=115, split_at=" |;,+"):
-    if split_at == "\n":
-        return [line.strip() for line in message.split("\n") if line.strip()]
-
     if len(message) <= max_length:
         return [message]
 

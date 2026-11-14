@@ -106,10 +106,19 @@ def test_split_message():
 
 def test_split_message_newline():
     message = "@[rotaliator🚲]re: path test | hops: 3\nFA12: PL Testowy RPT\n8B33: RZ_SO8M_RPT"
-    assert sut.split_message(message, split_at="\n") == [
-        "@[rotaliator🚲]re: path test | hops: 3",
-        "FA12: PL Testowy RPT",
-        "8B33: RZ_SO8M_RPT",
+    assert sut.split_message(message, split_at="\n") == [message]
+
+
+def test_split_message_newline_long():
+    message = (
+        "@[rotaliator🚲]re: path test | hops: 3\n"
+        "FA12: PL Testowy RPT\n"
+        "8B33: RZ_SO8M_RPT\n"
+        "C0DE: unknown"
+    )
+    assert sut.split_message(message, max_length=60, split_at="\n") == [
+        "1/2 @[rotaliator🚲]re: path test | hops: 3\nFA12: PL Testowy RPT",
+        "2/2 @[rotaliator🚲]8B33: RZ_SO8M_RPT\nC0DE: unknown",
     ]
 
 
