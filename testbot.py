@@ -726,7 +726,8 @@ def split_message(message, max_length=115, split_at=" |;,+"):
     total = len(raw_parts)
     result = []
     for idx, part in enumerate(raw_parts, start=1):
-        result.append(f"{idx}/{total} {mention}{part}".strip())
+        sep = "\n" if (idx > 1 and split_at == "\n") else ""
+        result.append(f"{idx}/{total} {mention}{sep}{part}".strip())
     return result
 
 

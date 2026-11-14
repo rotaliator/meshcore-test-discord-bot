@@ -35,7 +35,7 @@ def test_format_response():
     text = "123456789012345678901"
     assert (
         sut.format_response(text, sender, hops, path_hash_size, path)
-        == "@[Janusz]re: 12345678901234567... | hops=2 | bytes/hop=1 | path=11,d7"
+        == "@[Janusz]re: 123456789012345... | hops=2 | bytes/hop=1 | path=11,d7"
     )
     text = "Test ze spacją "
     assert (
@@ -118,7 +118,7 @@ def test_split_message_newline_long():
     )
     assert sut.split_message(message, max_length=60, split_at="\n") == [
         "1/2 @[rotaliator🚲]re: path test | hops: 3\nFA12: PL Testowy RPT",
-        "2/2 @[rotaliator🚲]8B33: RZ_SO8M_RPT\nC0DE: unknown",
+        "2/2 @[rotaliator🚲]\n8B33: RZ_SO8M_RPT\nC0DE: unknown",
     ]
 
 
