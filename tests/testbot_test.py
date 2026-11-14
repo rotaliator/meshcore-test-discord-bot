@@ -93,14 +93,14 @@ def test_split_message():
     splitted_message = sut.split_message(short_message, max_length=50)
     assert splitted_message == [
         "1/2 @[rotaliator🚲]re: Test again|path1=direct;",
-        "2/2 path2=11ab; path3=d7c7",
+        "2/2 @[rotaliator🚲]path2=11ab; path3=d7c7",
     ]
 
     long_message = "@[rotaliator🚲]re: Test again|path1=direct; path2=11ab00,ababab,123456; path3=d7c700,ababab,123456"
     splitted_message = sut.split_message(long_message, max_length=90)
     assert splitted_message == [
         "1/2 @[rotaliator🚲]re: Test again|path1=direct; path2=11ab00,ababab,123456; path3=d7c700,",
-        "2/2 ababab,123456",
+        "2/2 @[rotaliator🚲]ababab,123456",
     ]
 
 

@@ -699,6 +699,16 @@ def split_message(message, max_length=115, split_at=" |;,+"):
     if len(message) <= max_length:
         return [message]
 
+    mention = ""
+    rest = message
+    if message.startswith("@["):
+        end = message.find("]")
+        if end != -1:
+            mention = message[: end + 1]
+            rest = message[end + 1 :]
+
+    limit = max(1, max_length - len(mention))
+
     def split_chunk(text, limit):
         if len(text) <= limit:
             return [text]
@@ -715,11 +725,11 @@ def split_message(message, max_length=115, split_at=" |;,+"):
         rest = text[cut:].lstrip()
         return [first] + split_chunk(rest, limit)
 
-    raw_parts = split_chunk(message, max_length)
+    raw_parts = split_chunk(rest, limit)
     total = len(raw_parts)
     result = []
     for idx, part in enumerate(raw_parts, start=1):
-        result.append(f"{idx}/{total} {part}".strip())
+        result.append(f"{idx}/{total} {mention}{part}".strip())
     return result
 
 
