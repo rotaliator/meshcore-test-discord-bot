@@ -14,5 +14,9 @@
   },
   "add_corescope_link": true,
   "corescope_url": "https://analyzer.marwoj.net/#/map?packet={corescope_hash}",
-  "regions": ["#pl", "#pl-lu", "#pl-sk", "#pl-mz"]
+  "regions": ["#pl", "#pl-lu", "#pl-sk", "#pl-mz"],
+  "rpt_names_cache_file": "rpt_names.json",
+  "rpt_names_refresh_hours": 6,
+  "rpt_names_api_url": "https://analyzer.marwoj.net/api/nodes",
+  "rpt_names_roles": ["repeater", "room"]
 }

@@ -1,6 +1,7 @@
 __pycache__/
 
 testbot.json
+rpt_names.json
 *.log
 .aider*
 LOCAL_README.md

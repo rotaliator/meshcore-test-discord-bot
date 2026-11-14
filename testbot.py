@@ -8,13 +8,16 @@ from meshcoredecoder.crypto import MeshCoreKeyStore
 from meshcoredecoder.types.crypto import DecryptionOptions
 from meshcoredecoder.types.enums import PayloadType, RouteType
 from pprint import pformat
+import aiohttp
 import asyncio
 import discord
 import hashlib
 import hmac
 import json
 import logging
+import os
 import sys
+import time
 
 
 with open("testbot.json") as f:
@@ -51,6 +54,12 @@ CORESCOPE_URL = config.get(
     "corescope_url", "https://analyzer.marwoj.net/#/map?packet={corescope_hash}"
 )
 REGIONS = config.get("regions", [])
+RPT_NAMES_CACHE_FILE = config.get("rpt_names_cache_file", "rpt_names.json")
+RPT_NAMES_REFRESH_HOURS = float(config.get("rpt_names_refresh_hours", "6"))
+RPT_NAMES_API_URL = config.get(
+    "rpt_names_api_url", "https://analyzer.marwoj.net/api/nodes"
+)
+RPT_NAMES_ROLES = config.get("rpt_names_roles", ["repeater", "room"])
 
 key_store = MeshCoreKeyStore({"channel_secrets": config.get("channel_secrets", [])})
 decryption_options = DecryptionOptions(key_store=key_store)
@@ -63,13 +72,16 @@ discord_bot = None
 discord_ready = asyncio.Event()
 companion_settings = {}
 send_lock = asyncio.Lock()
+rpt_names = None
 
 
-def filter_events(CHANNELS):
+def filter_events(CHANNELS, trigger=None):
     """
     Decorator that filters messages based on channel, sender, and trigger conditions.
     Only passes events that meet all criteria to the decorated function.
     """
+
+    trigger = trigger or contains_test_trigger
 
     def decorator(func):
         @wraps(func)
@@ -93,7 +105,7 @@ def filter_events(CHANNELS):
 
                 # Check for trigger word/phrase
                 text = message.get("message")
-                if not contains_trigger(text):
+                if not trigger(text):
                     return None
 
                 # All conditions passed - execute the decorated function
@@ -335,9 +347,64 @@ async def process_batch_events(events):
         logging.error(f"Handler error: {e}")
 
 
-def contains_trigger(text: str) -> bool:
+async def process_path_event(event):
+    logging.info(f"process_path_event:\n{pformat(event)}")
+    try:
+        payload = event.payload
+        chan_name = payload.get("chan_name")
+        region = match_region(payload)
+        response = prepare_path_response([event])
+        if response:
+            await send_response(response, chan_name, region)
+    except Exception as e:
+        logging.error(f"Path handler error: {e}")
+
+
+def format_path_response(text, sender, hops):
+    text = text.strip()
+    if len(text) > MAX_QUOTE_SIZE:
+        text = text[: MAX_QUOTE_SIZE - 3] + "..."
+    return f"@[{sender}]re: {text} | hops: {hops}"
+
+
+def prepare_path_response(events):
+    payload = events[0].payload
+    message = decrypt_message(payload["payload"])
+    if not message:
+        return None
+    sender = message.get("sender")
+    text = message.get("message")
+    path = payload.get("path") or ""
+    path_hash_size = payload.get("path_hash_size") or 1
+
+    hops = payload.get("path_len")
+    if hops is None:
+        hops = len(path) // (path_hash_size * 2) if path else 0
+
+    header = format_path_response(text, sender, hops)
+
+    if not path:
+        return header + "\ndirect"
+
+    if path_hash_size < 2:
+        return header + "\nwymagane co najmniej 2 bajty na ścieżkę"
+
+    lines = []
+    for i in range(0, len(path), path_hash_size * 2):
+        hop = path[i : i + path_hash_size * 2]
+        name = rpt_names.resolve(hop) if rpt_names else None
+        lines.append(f"{hop}: {name or 'unknown'}")
+    return header + "\n" + "\n".join(lines)
+
+
+def contains_test_trigger(text: str) -> bool:
     text = text.lower()
     return text.startswith("test")
+
+
+def contains_path_trigger(text: str) -> bool:
+    text = text.lower()
+    return text.startswith("path")
 
 
 def is_bot_name(name: str) -> bool:
@@ -434,6 +501,171 @@ def match_region(payload):
         ):
             return name.lstrip("#")
     return None
+
+
+RPT_SOURCE_PRIORITY = {"advert": 0, "internet": 1, "cache": 2}
+
+
+class RptNames:
+    """Index of repeater/room names keyed by public-key prefix.
+
+    MeshCore path hops are the first ``path_hash_size`` bytes of a node's
+    public key (hex). This index maps those short prefixes back to the
+    human-readable node name, so a path can be rendered as repeater names.
+    """
+
+    def __init__(self, cache_path=None):
+        self.cache_path = cache_path
+        self._nodes = {}  # pubkey (lowercase hex) -> {"name", "source", "ts"}
+        self._index = {}  # prefix hex (2/4/6 chars) -> [pubkey, ...]
+
+    def add(self, public_key, name, source="unknown", ts=None):
+        pk = (public_key or "").lower()
+        if not pk or not name:
+            return False
+        name = str(name).strip()
+        if not name:
+            return False
+        ts = float(ts) if ts is not None else time.time()
+        existing = self._nodes.get(pk)
+        if existing and not self._newer(existing, source, ts):
+            return False
+        self._nodes[pk] = {"name": name, "source": source, "ts": ts}
+        self._reindex(pk)
+        return True
+
+    def _newer(self, existing, source, ts):
+        if ts > existing["ts"]:
+            return True
+        if ts == existing["ts"]:
+            return RPT_SOURCE_PRIORITY.get(source, 9) < RPT_SOURCE_PRIORITY.get(
+                existing["source"], 9
+            )
+        return False
+
+    def _reindex(self, pk):
+        for length in (1, 2, 3):
+            prefix = pk[: length * 2]
+            bucket = self._index.setdefault(prefix, [])
+            if pk not in bucket:
+                bucket.append(pk)
+
+    def resolve(self, hop_hex):
+        """Return the first known name for a path hop prefix, or None."""
+        bucket = self._index.get((hop_hex or "").lower())
+        if not bucket:
+            return None
+        node = self._nodes.get(bucket[0])
+        return node["name"] if node else None
+
+    def __len__(self):
+        return len(self._nodes)
+
+    def to_cache(self):
+        return [
+            {"public_key": pk, "name": n["name"], "source": n["source"], "ts": n["ts"]}
+            for pk, n in self._nodes.items()
+        ]
+
+    def load_cache(self):
+        if not self.cache_path or not os.path.exists(self.cache_path):
+            return 0
+        try:
+            with open(self.cache_path) as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            logging.warning(f"Failed to load rpt cache: {e}")
+            return 0
+        count = 0
+        for entry in data:
+            if self.add(
+                entry.get("public_key"),
+                entry.get("name"),
+                entry.get("source", "cache"),
+                entry.get("ts"),
+            ):
+                count += 1
+        return count
+
+    def save_cache(self):
+        if not self.cache_path:
+            return
+        try:
+            with open(self.cache_path, "w") as f:
+                json.dump(self.to_cache(), f)
+        except OSError as e:
+            logging.warning(f"Failed to save rpt cache: {e}")
+
+
+def parse_corescope_nodes(payload):
+    """Extract (public_key, name) pairs from a CoreScope /api/nodes response."""
+    result = []
+    for node in (payload or {}).get("nodes", []):
+        pk = node.get("public_key")
+        name = node.get("name")
+        if pk and name:
+            result.append((pk, name))
+    return result
+
+
+async def fetch_corescope_rpt_names(api_url, roles, page_size=1000):
+    """Fetch repeater/room names from the CoreScope analyzer API."""
+    fetched = []
+    timeout = aiohttp.ClientTimeout(total=30)
+    async with aiohttp.ClientSession() as session:
+        for role in roles:
+            offset = 0
+            while True:
+                params = {"role": role, "limit": page_size, "offset": offset}
+                try:
+                    async with session.get(api_url, params=params, timeout=timeout) as resp:
+                        if resp.status != 200:
+                            logging.warning(
+                                f"CoreScope nodes fetch failed (role={role}): HTTP {resp.status}"
+                            )
+                            break
+                        data = await resp.json()
+                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+                    logging.warning(f"CoreScope nodes fetch error (role={role}): {e}")
+                    break
+                nodes = parse_corescope_nodes(data)
+                fetched.extend(nodes)
+                if not data.get("has_more") or not nodes:
+                    break
+                offset += len(nodes)
+    return fetched
+
+
+async def rpt_names_refresh_loop(interval_hours):
+    global rpt_names
+    while True:
+        fetched = await fetch_corescope_rpt_names(RPT_NAMES_API_URL, RPT_NAMES_ROLES)
+        added = 0
+        for pk, name in fetched:
+            if rpt_names.add(pk, name, source="internet"):
+                added += 1
+        logging.info(
+            f"Rpt names: fetched {len(fetched)} from CoreScope, "
+            f"added {added}, total {len(rpt_names)}"
+        )
+        rpt_names.save_cache()
+        await asyncio.sleep(interval_hours * 3600)
+
+
+async def rpt_names_from_contacts():
+    global rpt_names
+    result = await mesh.commands.get_contacts()
+    if result.type == EventType.ERROR:
+        logging.warning(f"Rpt names: get_contacts error: {result.payload}")
+        return
+    for c in mesh.contacts.values():
+        pk = c.get("public_key")
+        name = c.get("adv_name")
+        if pk and name:
+            rpt_names.add(pk, name, source="advert")
+    logging.info(
+        f"Rpt names: seeded from {len(mesh.contacts)} contacts, total {len(rpt_names)}"
+    )
 
 
 def format_response(text, sender, hops, path_hash_size, path):
@@ -582,6 +814,29 @@ async def main():
         except Exception as e:
             logging.error(f"Channel read error {idx}: {e}")
 
+    # Seed the repeater-name database: local cache, then CoreScope (internet),
+    # then adverts already seen by this device.
+    global rpt_names
+    rpt_names = RptNames(cache_path=RPT_NAMES_CACHE_FILE)
+    loaded = rpt_names.load_cache()
+    logging.info(f"Rpt names: loaded {loaded} from cache, total {len(rpt_names)}")
+
+    asyncio.create_task(rpt_names_refresh_loop(RPT_NAMES_REFRESH_HOURS))
+
+    async def rpt_names_new_contact(event):
+        c = event.payload
+        pk = c.get("public_key")
+        name = c.get("adv_name")
+        if pk and name and rpt_names.add(pk, name, source="advert"):
+            logging.info(f"Rpt names: new advert {name}")
+
+    mesh.subscribe(EventType.NEW_CONTACT, rpt_names_new_contact)
+
+    try:
+        await rpt_names_from_contacts()
+    except Exception as e:
+        logging.error(f"Rpt names contacts seed error: {e}")
+
     # Start Discord bot in background (non-blocking)
     asyncio.create_task(start_discord_bot())
 
@@ -595,6 +850,13 @@ async def main():
     @filter_events(CHANNELS)
     async def channel_handler(event: EventType):
         logging.info(f"event:\n{pformat(event)}")
+        return event
+
+    @once_per_pkt_hash(ttl=WINDOW_SECONDS)
+    @filter_events(CHANNELS, trigger=contains_path_trigger)
+    async def path_handler(event: EventType):
+        logging.info(f"path event:\n{pformat(event)}")
+        await process_path_event(event)
         return event
 
     @once_per_pkt_hash(ttl=20)
@@ -637,6 +899,7 @@ async def main():
     async def main_handler(event: EventType):
         logging.info(f"main_handler: received event type {event.type}")
         await channel_handler(event)
+        await path_handler(event)
         await discord_forwarder(event)
 
     mesh.subscribe(EventType.RX_LOG_DATA, main_handler)

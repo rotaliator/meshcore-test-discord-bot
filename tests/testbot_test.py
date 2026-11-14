@@ -182,3 +182,137 @@ def test_match_region_no_transport_code():
     sut.REGIONS = ["#pl-lu"]
     payload = {"payload_type": 5, "pkt_payload": b"\x00"}
     assert sut.match_region(payload) is None
+
+
+def test_rpt_names_resolve():
+    r = sut.RptNames()
+    pk = "997997dd55e2457ee4bef8fadf848fdd509cbe67ef80c38eca858f95778cca3e"
+    assert r.add(pk, "PL/LD/RPT Olechow", source="internet") is True
+    assert r.resolve("9979") == "PL/LD/RPT Olechow"
+    assert r.resolve("99") == "PL/LD/RPT Olechow"
+    assert r.resolve("997997") == "PL/LD/RPT Olechow"
+    assert r.resolve("zzzz") is None
+    assert len(r) == 1
+
+
+def test_rpt_names_resolve_case_insensitive():
+    r = sut.RptNames()
+    r.add("ab" + "c" * 62, "RPT X", source="internet")
+    assert r.resolve("AB") == "RPT X"
+
+
+def test_rpt_names_override_fresher():
+    r = sut.RptNames()
+    pk = "aa" + "0" * 62
+    assert r.add(pk, "old name", source="cache", ts=100.0) is True
+    assert r.add(pk, "new name", source="internet", ts=200.0) is True
+    assert r.resolve("aa") == "new name"
+
+
+def test_rpt_names_no_overwrite_stale():
+    r = sut.RptNames()
+    pk = "aa" + "0" * 62
+    assert r.add(pk, "fresh name", source="internet", ts=200.0) is True
+    assert r.add(pk, "stale name", source="cache", ts=100.0) is False
+    assert r.resolve("aa") == "fresh name"
+
+
+def test_rpt_names_collision_first_candidate():
+    r = sut.RptNames()
+    assert r.add("11" + "a" * 62, "first", ts=1.0) is True
+    assert r.add("11" + "b" * 62, "second", ts=2.0) is True
+    assert r.resolve("11") == "first"
+
+
+def test_rpt_names_cache_roundtrip(tmp_path):
+    cache = tmp_path / "rpt.json"
+    r = sut.RptNames(cache_path=str(cache))
+    r.add("11" + "a" * 62, "RPT A", source="internet", ts=123.0)
+    r.save_cache()
+
+    r2 = sut.RptNames(cache_path=str(cache))
+    assert r2.load_cache() == 1
+    assert r2.resolve("11") == "RPT A"
+
+
+def test_parse_corescope_nodes():
+    payload = {
+        "nodes": [
+            {"public_key": "abc123", "name": "RPT A"},
+            {"public_key": "", "name": "skip empty key"},
+            {"public_key": "def456", "name": None},
+            {"name": "skip missing key"},
+        ]
+    }
+    assert sut.parse_corescope_nodes(payload) == [("abc123", "RPT A")]
+
+
+def _path_events(path, path_hash_size, path_len):
+    return [
+        SimpleNamespace(
+            payload={
+                "chan_name": "#bot-test",
+                "path": path,
+                "path_hash_size": path_hash_size,
+                "path_len": path_len,
+                "payload": "00",
+            },
+        ),
+    ]
+
+
+def test_contains_path_trigger():
+    assert sut.contains_path_trigger("path do testu") is True
+    assert sut.contains_path_trigger("PATH test") is True
+    assert sut.contains_path_trigger("test path") is False
+
+
+def test_format_path_response():
+    assert (
+        sut.format_path_response("path test", "Janusz", 3)
+        == "@[Janusz]re: path test | hops: 3"
+    )
+
+
+def test_prepare_path_response(monkeypatch):
+    monkeypatch.setattr(
+        sut, "decrypt_message", lambda p: {"sender": "rotaliator🚲", "message": "path test"}
+    )
+    r = sut.RptNames()
+    r.add("fa12" + "0" * 60, "PL Testowy RPT")
+    r.add("8b33" + "0" * 60, "RZ_SO8M_RPT")
+    monkeypatch.setattr(sut, "rpt_names", r)
+
+    events = _path_events("fa128b33c0de", 2, 3)
+    assert sut.prepare_path_response(events) == (
+        "@[rotaliator🚲]re: path test | hops: 3\n"
+        "fa12: PL Testowy RPT\n"
+        "8b33: RZ_SO8M_RPT\n"
+        "c0de: unknown"
+    )
+
+
+def test_prepare_path_response_one_byte(monkeypatch):
+    monkeypatch.setattr(
+        sut, "decrypt_message", lambda p: {"sender": "rotaliator🚲", "message": "path test"}
+    )
+    monkeypatch.setattr(sut, "rpt_names", sut.RptNames())
+
+    events = _path_events("f1a2b3", 1, 3)
+    assert sut.prepare_path_response(events) == (
+        "@[rotaliator🚲]re: path test | hops: 3\n"
+        "wymagane co najmniej 2 bajty na ścieżkę"
+    )
+
+
+def test_prepare_path_response_direct(monkeypatch):
+    monkeypatch.setattr(
+        sut, "decrypt_message", lambda p: {"sender": "rotaliator🚲", "message": "path test"}
+    )
+    monkeypatch.setattr(sut, "rpt_names", sut.RptNames())
+
+    events = _path_events("", 1, 0)
+    assert sut.prepare_path_response(events) == (
+        "@[rotaliator🚲]re: path test | hops: 0\n"
+        "direct"
+    )
