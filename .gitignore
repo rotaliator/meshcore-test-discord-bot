@@ -4,4 +4,4 @@ testbot.json
 rpt_names.json
 *.log
 .aider*
-LOCAL_README.md
+LOCAL*

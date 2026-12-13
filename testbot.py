@@ -308,15 +308,33 @@ async def with_region(region):
                 logging.error(f"MC reset scope error: {reset_res.payload}")
 
 
+async def send_chan_msg_sent(chan_idx: int, msg: str):
+    """Send a channel message and wait until it has actually been transmitted.
+
+    Unlike `MeshCore.send_chan_msg`, which returns on the device's immediate
+    ``command_ok`` acknowledgement (message merely queued), this helper waits
+    for the ``MSG_SENT`` event so the caller knows the message has left the
+    radio. Returns the resulting ``Event`` (``MSG_SENT`` or ``ERROR``).
+    """
+    timestamp_bytes = int(time.time()).to_bytes(4, "little")
+    data = b"\x03\x00" + chan_idx.to_bytes(1, "little") + timestamp_bytes + msg.encode("utf-8")
+    return await mesh.commands.send(data, [EventType.MSG_SENT, EventType.ERROR])
+
+
 async def send_mc_message(message, chan_name, region=None, split_at=" |;,+"):
+    """Send a MeshCore message, splitting it into parts if needed.
+
+    Each part is sent sequentially, waiting for the previous part to be
+    actually transmitted before sending the next one, so parts do not go out
+    back-to-back on the radio.
+    """
     async with send_lock:
         async with with_region(region):
             parts = split_message(message, split_at=split_at)
             for msg in parts:
-                result = await mesh.commands.send_chan_msg(channels[chan_name], msg)
+                result = await send_chan_msg_sent(channels[chan_name], msg)
                 if result.type == EventType.ERROR:
                     logging.error(f"MC send error: {result.payload}")
-                await asyncio.sleep(1)
 
 
 async def send_response(response, chan_name, region=None, split_at=" |;,+"):
