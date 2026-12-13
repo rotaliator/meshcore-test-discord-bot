@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -407,11 +408,12 @@ def prepare_path_response(events):
     if path_hash_size < 2:
         return header + "\nwymagane co najmniej 2 bajty na ścieżkę"
 
-    lines = []
-    for i in range(0, len(path), path_hash_size * 2):
-        hop = path[i : i + path_hash_size * 2]
-        name = rpt_names.resolve(hop) if rpt_names else None
-        lines.append(f"{hop}: {name or 'unknown'}")
+    hop_prefixes = [
+        path[i : i + path_hash_size * 2]
+        for i in range(0, len(path), path_hash_size * 2)
+    ]
+    names = rpt_names.resolve_path(hop_prefixes) if rpt_names else [None] * len(hop_prefixes)
+    lines = [f"{hop}: {name or 'unknown'}" for hop, name in zip(hop_prefixes, names)]
     return header + "\n" + "\n".join(lines)
 
 
@@ -524,6 +526,18 @@ def match_region(payload):
 RPT_SOURCE_PRIORITY = {"advert": 0, "internet": 1, "cache": 2}
 
 
+def haversine(lat1, lon1, lat2, lon2):
+    """Great-circle distance in kilometres between two (lat, lon) points."""
+    r = 6371.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlam = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(
+        dlam / 2
+    ) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
 class RptNames:
     """Index of repeater/room names keyed by public-key prefix.
 
@@ -534,10 +548,10 @@ class RptNames:
 
     def __init__(self, cache_path=None):
         self.cache_path = cache_path
-        self._nodes = {}  # pubkey (lowercase hex) -> {"name", "source", "ts"}
+        self._nodes = {}  # pubkey (lowercase hex) -> {"name", "source", "ts", "lat", "lon"}
         self._index = {}  # prefix hex (2/4/6 chars) -> [pubkey, ...]
 
-    def add(self, public_key, name, source="unknown", ts=None):
+    def add(self, public_key, name, source="unknown", ts=None, lat=None, lon=None):
         pk = (public_key or "").lower()
         if not pk or not name:
             return False
@@ -548,7 +562,13 @@ class RptNames:
         existing = self._nodes.get(pk)
         if existing and not self._newer(existing, source, ts):
             return False
-        self._nodes[pk] = {"name": name, "source": source, "ts": ts}
+        self._nodes[pk] = {
+            "name": name,
+            "source": source,
+            "ts": ts,
+            "lat": lat,
+            "lon": lon,
+        }
         self._reindex(pk)
         return True
 
@@ -568,20 +588,76 @@ class RptNames:
             if pk not in bucket:
                 bucket.append(pk)
 
+    def candidates(self, hop_hex):
+        """Return the list of node dicts matching a path hop prefix."""
+        bucket = self._index.get((hop_hex or "").lower(), [])
+        return [self._nodes[pk] for pk in bucket if pk in self._nodes]
+
+    def _has_loc(self, node):
+        """Return True if a node has a usable (non-null, non-zero) location."""
+        lat = node.get("lat")
+        lon = node.get("lon")
+        if lat is None or lon is None:
+            return False
+        return lat != 0.0 or lon != 0.0
+
     def resolve(self, hop_hex):
         """Return the first known name for a path hop prefix, or None."""
-        bucket = self._index.get((hop_hex or "").lower())
-        if not bucket:
+        cands = self.candidates(hop_hex)
+        return cands[0]["name"] if cands else None
+
+    def resolve_path(self, hops):
+        """Resolve a list of hop prefixes to names, disambiguating by location.
+
+        For each ambiguous hop (multiple candidates) the candidate whose
+        location is closest to the previous and/or next unambiguous neighbour
+        is chosen. The first hop only considers the next neighbour and the
+        last hop only the previous one. Falls back to the first candidate when
+        no neighbour location is available or no candidate has a location.
+        """
+        n = len(hops)
+        cands = [self.candidates(h) for h in hops]
+
+        def _loc(i):
+            if len(cands[i]) == 1 and self._has_loc(cands[i][0]):
+                return (cands[i][0]["lat"], cands[i][0]["lon"])
             return None
-        node = self._nodes.get(bucket[0])
-        return node["name"] if node else None
+
+        names = []
+        for i, cs in enumerate(cands):
+            names.append(self._pick(cs, _loc(i - 1) if i > 0 else None,
+                                    _loc(i + 1) if i < n - 1 else None))
+        return names
+
+    def _pick(self, cs, prev_loc, next_loc):
+        """Choose the best node for a hop given up to two reference locations."""
+        if not cs:
+            return None
+        refs = [loc for loc in (prev_loc, next_loc) if loc is not None]
+        located = [c for c in cs if self._has_loc(c)]
+        if not refs or not located:
+            return cs[0]["name"]
+
+        def score(c):
+            return sum(
+                haversine(c["lat"], c["lon"], lat, lon) for lat, lon in refs
+            )
+
+        return min(located, key=score)["name"]
 
     def __len__(self):
         return len(self._nodes)
 
     def to_cache(self):
         return [
-            {"public_key": pk, "name": n["name"], "source": n["source"], "ts": n["ts"]}
+            {
+                "public_key": pk,
+                "name": n["name"],
+                "source": n["source"],
+                "ts": n["ts"],
+                "lat": n.get("lat"),
+                "lon": n.get("lon"),
+            }
             for pk, n in self._nodes.items()
         ]
 
@@ -601,6 +677,8 @@ class RptNames:
                 entry.get("name"),
                 entry.get("source", "cache"),
                 entry.get("ts"),
+                entry.get("lat"),
+                entry.get("lon"),
             ):
                 count += 1
         return count
@@ -616,13 +694,13 @@ class RptNames:
 
 
 def parse_corescope_nodes(payload):
-    """Extract (public_key, name) pairs from a CoreScope /api/nodes response."""
+    """Extract (public_key, name, lat, lon) from a CoreScope /api/nodes response."""
     result = []
     for node in (payload or {}).get("nodes", []):
         pk = node.get("public_key")
         name = node.get("name")
         if pk and name:
-            result.append((pk, name))
+            result.append((pk, name, node.get("lat"), node.get("lon")))
     return result
 
 
@@ -659,8 +737,8 @@ async def rpt_names_refresh_loop(interval_hours):
     while True:
         fetched = await fetch_corescope_rpt_names(RPT_NAMES_API_URL, RPT_NAMES_ROLES)
         added = 0
-        for pk, name in fetched:
-            if rpt_names.add(pk, name, source="internet"):
+        for pk, name, lat, lon in fetched:
+            if rpt_names.add(pk, name, source="internet", lat=lat, lon=lon):
                 added += 1
         logging.info(
             f"Rpt names: fetched {len(fetched)} from CoreScope, "
@@ -680,7 +758,9 @@ async def rpt_names_from_contacts():
         pk = c.get("public_key")
         name = c.get("adv_name")
         if pk and name:
-            rpt_names.add(pk, name, source="advert")
+            rpt_names.add(
+                pk, name, source="advert", lat=c.get("adv_lat"), lon=c.get("adv_lon")
+            )
     logging.info(
         f"Rpt names: seeded from {len(mesh.contacts)} contacts, total {len(rpt_names)}"
     )
@@ -856,7 +936,9 @@ async def main():
         c = event.payload
         pk = c.get("public_key")
         name = c.get("adv_name")
-        if pk and name and rpt_names.add(pk, name, source="advert"):
+        if pk and name and rpt_names.add(
+            pk, name, source="advert", lat=c.get("adv_lat"), lon=c.get("adv_lon")
+        ):
             logging.info(f"Rpt names: new advert {name}")
 
     mesh.subscribe(EventType.NEW_CONTACT, rpt_names_new_contact)

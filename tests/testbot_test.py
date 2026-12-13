@@ -242,6 +242,42 @@ def test_rpt_names_collision_first_candidate():
     assert r.resolve("11") == "first"
 
 
+def test_rpt_names_resolve_path_nearest():
+    r = sut.RptNames()
+    r.add("bb" + "0" * 62, "BB RPT", lat=50.0, lon=20.0)
+    r.add("cc" + "0" * 62, "CC RPT", lat=50.2, lon=20.2)
+    r.add("aa" + "1" * 62, "AA near", lat=50.1, lon=20.1)
+    r.add("aa" + "2" * 62, "AA far", lat=55.0, lon=20.0)
+    assert r.resolve_path(["bb", "aa", "cc"]) == ["BB RPT", "AA near", "CC RPT"]
+
+
+def test_rpt_names_resolve_path_neighbor_ambiguous():
+    r = sut.RptNames()
+    r.add("aa" + "0" * 62, "AA", lat=50.0, lon=20.0)
+    r.add("bb" + "1" * 62, "BB near", lat=50.1, lon=20.1)
+    r.add("bb" + "2" * 62, "BB far", lat=55.0, lon=20.0)
+    r.add("cc" + "1" * 62, "CC one", lat=55.1, lon=20.1)
+    r.add("cc" + "2" * 62, "CC two", lat=55.2, lon=20.2)
+    assert r.resolve_path(["aa", "bb", "cc"]) == ["AA", "BB near", "CC one"]
+
+
+def test_rpt_names_resolve_path_no_location_fallback():
+    r = sut.RptNames()
+    r.add("aa" + "0" * 62, "AA", lat=50.0, lon=20.0)
+    r.add("bb" + "1" * 62, "BB first")
+    r.add("bb" + "2" * 62, "BB second")
+    assert r.resolve_path(["aa", "bb"]) == ["AA", "BB first"]
+
+
+def test_rpt_names_resolve_path_first_and_last():
+    r = sut.RptNames()
+    r.add("aa" + "1" * 62, "AA near", lat=50.1, lon=20.1)
+    r.add("aa" + "2" * 62, "AA far", lat=55.0, lon=20.0)
+    r.add("bb" + "0" * 62, "BB", lat=50.0, lon=20.0)
+    assert r.resolve_path(["aa", "bb"]) == ["AA near", "BB"]
+    assert r.resolve_path(["bb", "aa"]) == ["BB", "AA near"]
+
+
 def test_rpt_names_cache_roundtrip(tmp_path):
     cache = tmp_path / "rpt.json"
     r = sut.RptNames(cache_path=str(cache))
@@ -256,13 +292,13 @@ def test_rpt_names_cache_roundtrip(tmp_path):
 def test_parse_corescope_nodes():
     payload = {
         "nodes": [
-            {"public_key": "abc123", "name": "RPT A"},
+            {"public_key": "abc123", "name": "RPT A", "lat": 51.0, "lon": 22.0},
             {"public_key": "", "name": "skip empty key"},
             {"public_key": "def456", "name": None},
             {"name": "skip missing key"},
         ]
     }
-    assert sut.parse_corescope_nodes(payload) == [("abc123", "RPT A")]
+    assert sut.parse_corescope_nodes(payload) == [("abc123", "RPT A", 51.0, 22.0)]
 
 
 def _path_events(path, path_hash_size, path_len):
